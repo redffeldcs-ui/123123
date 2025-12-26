@@ -1,0 +1,324 @@
+import sys
+import mysql.connector
+from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
+                             QHBoxLayout, QLineEdit, QComboBox, QLabel, 
+                             QPushButton, QScrollArea, QGridLayout, QTableWidget, 
+                             QTableWidgetItem, QMessageBox, QHeaderView)
+from PySide6.QtCore import Qt
+
+# Параметры подключения к вашей восстановленной БД (Модуль 1)
+DB_CONFIG = {
+    'host': 'localhost',
+    'user': 'root',
+    'password': '', # укажите ваш пароль
+    'database': 'cafe_db' # имя вашей базы
+}
+
+# Реализация алгоритмов и интерфейса кассира
+
+class ProductCard(QWidget):
+    """Виджет карточки товара согласно макету (пункты 28-33 задания)"""
+    def __init__(self, product_data, add_to_cart_callback):
+        super().__init__()
+        self.data = product_data
+        self.layout = QVBoxLayout(self)
+        
+        # Визуальное оформление рамки
+        self.setStyleSheet("ProductCard { border: 1px solid #ccc; border-radius: 5px; background: white; }")
+        self.setMinimumWidth(220)
+
+        # Изображение позиции 
+        self.img_label = QLabel("Изображение\nпозиции")
+        self.img_label.setAlignment(Qt.AlignCenter)
+        self.img_label.setStyleSheet("background-color: #f0f0f0; min-height: 120px; border: 1px dashed #999;")
+        
+        # Наименование и описание 
+        self.name_label = QLabel(f"<b>{product_data['name']}</b>")
+        self.desc_label = QLabel(product_data['desc'])
+        self.desc_label.setWordWrap(True)
+        self.desc_label.setStyleSheet("color: #555;")
+        
+        # Цена и вес 
+        bottom_row = QHBoxLayout()
+        self.price_label = QLabel(f"<span style='color: #e31e24; font-weight: bold;'>{product_data['price']} руб.</span>\n{product_data['weight']} гр/мл")
+        
+        # Кнопка добавления 
+        self.add_btn = QPushButton("Добавить")
+        self.add_btn.setStyleSheet("background-color: #ff5e5e; color: white; font-weight: bold; padding: 5px;")
+        self.add_btn.clicked.connect(lambda: add_to_cart_callback(self.data))
+        
+        bottom_row.addWidget(self.price_label)
+        bottom_row.addWidget(self.add_btn)
+
+        self.layout.addWidget(self.img_label)
+        self.layout.addWidget(self.name_label)
+        self.layout.addWidget(self.desc_label)
+        self.layout.addStretch()
+        self.layout.addLayout(bottom_row)
+
+    def mousePressEvent(self, event):
+        """Просмотр данных по позиции (пункты 102-104)"""
+        msg = QMessageBox(self)
+        msg.setWindowTitle("Просмотр позиции")
+        msg.setText(f"Подробная информация: {self.data['name']}")
+        msg.setInformativeText(f"Категория: {self.data['category']}\n"
+                               f"Описание: {self.data['desc']}\n"
+                               f"Вес/Объем: {self.data['weight']}\n"
+                               f"Цена: {self.data['price']} руб.")
+        msg.setIcon(QMessageBox.Information) 
+        msg.exec()
+
+class CafeApp(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Подсистема оператора-кассира")
+        self.resize(1100, 800)
+        
+        self.products = [] # Сюда загрузим из БД
+        self.cart_items = []
+        
+        self.load_products_from_db() # Загрузка данных перед UI
+        self.init_ui()
+
+    def load_products_from_db(self):
+        """Интеграция с БД (Модуль 2)"""
+        try:
+            conn = mysql.connector.connect(**DB_CONFIG)
+            cursor = conn.cursor(dictionary=True)
+            # Запрос учитывает поле active (пункт 78 ТЗ)
+            cursor.execute("SELECT id, name, description as `desc`, price, weight, category, active FROM products WHERE active = 1")
+            self.products = cursor.fetchall()
+            cursor.close()
+            conn.close()
+        except mysql.connector.Error as err:
+            QMessageBox.critical(self, "Ошибка БД", f"Не удалось подключиться к базе данных:\n{err}")
+            self.products = []
+
+    def init_ui(self):
+        central_widget = QWidget()
+        self.setCentralWidget(central_widget)
+        main_layout = QHBoxLayout(central_widget)
+
+        # ЛЕВАЯ ЧАСТЬ: Каталог 
+        left_layout = QVBoxLayout()
+        
+        filters_nav = QHBoxLayout()
+        self.search_bar = QLineEdit()
+        self.search_bar.setPlaceholderText("Поиск по наименованию и описанию...")
+        self.search_bar.textChanged.connect(self.apply_filters) 
+        
+        self.category_list = QComboBox()
+        self.category_list.addItems(["Любая категория", "Напитки", "Десерты", "Еда"]) 
+        self.category_list.currentTextChanged.connect(self.apply_filters)
+        
+        self.sort_order = QComboBox()
+        self.sort_order.addItems(["Цена (по возрастанию)", "Цена (по убыванию)"]) 
+        self.sort_order.currentIndexChanged.connect(self.apply_filters)
+
+        filters_nav.addWidget(self.search_bar)
+        filters_nav.addWidget(self.category_list)
+        filters_nav.addWidget(self.sort_order)
+        left_layout.addLayout(filters_nav)
+
+        self.scroll = QScrollArea()
+        self.grid_container = QWidget()
+        self.grid_layout = QGridLayout(self.grid_container)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setWidget(self.grid_container)
+        left_layout.addWidget(self.scroll)
+        
+        main_layout.addLayout(left_layout, 2)
+
+        # ПРАВАЯ ЧАСТЬ: Корзина 
+        right_layout = QVBoxLayout()
+        right_layout.addWidget(QLabel("<h3>Корзина заказа</h3>"))
+        
+        self.cart_table = QTableWidget(0, 5)
+        self.cart_table.setHorizontalHeaderLabels(["Наименование", "Цена", "Кол-во", "Стоимость", "Действие"])
+        self.cart_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        right_layout.addWidget(self.cart_table)
+
+        # Клиент
+        self.client_select = QComboBox()
+        self.client_select.addItems(["Постоянный клиент", "Новый клиент"])
+        self.no_client_toggle = QPushButton("Без клиента")
+        self.no_client_toggle.setCheckable(True)
+        self.no_client_toggle.toggled.connect(self.on_no_client_toggled)
+        
+        right_layout.addWidget(QLabel("Клиент:"))
+        right_layout.addWidget(self.client_select)
+        right_layout.addWidget(self.no_client_toggle)
+
+        # ДОБАВЛЕННЫЕ ПОЛЯ: Оплата и Тип выдачи
+        right_layout.addWidget(QLabel("<b>Способ оплаты:</b>"))
+        self.pay_method = QComboBox()
+        self.pay_method.addItems(["Картой", "Наличными"])
+        right_layout.addWidget(self.pay_method)
+
+        right_layout.addWidget(QLabel("<b>Тип выдачи:</b>"))
+        self.delivery_type = QComboBox()
+        self.delivery_type.addItems(["В заведении", "На вынос", "Курьером"])
+        right_layout.addWidget(self.delivery_type)
+
+        # Итоги 
+        self.total_label = QLabel("Стоимость корзины: 0,00 руб.")
+        self.total_label.setStyleSheet("font-size: 16px; font-weight: bold; margin-top: 10px;")
+        right_layout.addWidget(self.total_label)
+
+        # КРАСНАЯ КНОПКА ОФОРМИТЬ
+        self.checkout_btn = QPushButton("Оформить заказ") 
+        self.checkout_btn.setFixedHeight(45)
+        self.checkout_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #e31e24;
+                color: white;
+                font-weight: bold;
+                border-radius: 5px;
+            }
+            QPushButton:hover { background-color: #c1171c; }
+        """)
+        self.checkout_btn.clicked.connect(self.complete_order)
+        right_layout.addWidget(self.checkout_btn)
+
+        main_layout.addLayout(right_layout, 1)
+        self.apply_filters()
+
+    def apply_filters(self):
+        for i in reversed(range(self.grid_layout.count())): 
+            self.grid_layout.itemAt(i).widget().setParent(None)
+
+        search_txt = self.search_bar.text().lower()
+        cat_filter = self.category_list.currentText()
+        visible_prods = [p for p in self.products if p['active']] 
+        
+        if cat_filter != "Любая категория":
+            visible_prods = [p for p in visible_prods if p['category'] == cat_filter]
+        
+        if search_txt:
+            visible_prods = [p for p in visible_prods if search_txt in p['name'].lower() or search_txt in p['desc'].lower()]
+
+        is_reverse = (self.sort_order.currentIndex() == 1)
+        visible_prods.sort(key=lambda x: x['price'], reverse=is_reverse)
+
+        for idx, data in enumerate(visible_prods):
+            card = ProductCard(data, self.add_item_to_cart)
+            self.grid_layout.addWidget(card, idx // 2, idx % 2)
+
+    def add_item_to_cart(self, product):
+        for item in self.cart_items:
+            if item['id'] == product['id']:
+                item['count'] += 1
+                self.update_cart_ui()
+                return
+        self.cart_items.append({"id": product['id'], "name": product['name'], "price": product['price'], "count": 1})
+        self.update_cart_ui()
+
+    def update_cart_ui(self):
+        self.cart_table.setRowCount(0)
+        final_sum = 0
+        for i, item in enumerate(self.cart_items):
+            self.cart_table.insertRow(i)
+            row_sum = item['price'] * item['count']
+            final_sum += row_sum
+            self.cart_table.setItem(i, 0, QTableWidgetItem(item['name']))
+            self.cart_table.setItem(i, 1, QTableWidgetItem(str(item['price'])))
+            self.cart_table.setItem(i, 2, QTableWidgetItem(str(item['count'])))
+            self.cart_table.setItem(i, 3, QTableWidgetItem(f"{row_sum:.2f}"))
+            btn_del = QPushButton("Исключить")
+            btn_del.clicked.connect(lambda _, x=item: self.remove_item(x))
+            self.cart_table.setCellWidget(i, 4, btn_del)
+        self.total_label.setText(f"Стоимость корзины: {final_sum:.2f} руб.")
+
+    def remove_item(self, item):
+        self.cart_items.remove(item)
+        self.update_cart_ui()
+
+    def on_no_client_toggled(self, checked):
+        self.client_select.setDisabled(checked)
+
+    def complete_order(self):
+        """Завершение заказа с сохранением в БД"""
+        if not self.cart_items:
+            QMessageBox.warning(self, "Внимание", "Добавьте товары в корзину!") 
+            return
+
+        method = self.pay_method.currentText()
+        delivery = self.delivery_type.currentText()
+
+        ans = QMessageBox.question(self, "Подтверждение", 
+                                f"Оплата: {method}\nВыдача: {delivery}\n\nОформить заказ?", 
+                                QMessageBox.Yes | QMessageBox.No)
+        
+        if ans == QMessageBox.Yes:
+            try:
+                conn = mysql.connector.connect(**DB_CONFIG)
+                cursor = conn.cursor()
+                
+                # Сохраняем заказ
+                cursor.execute("INSERT INTO orders (payment_method, delivery_type) VALUES (%s, %s)", (method, delivery))
+                order_id = cursor.lastrowid
+                
+                # Сохраняем позиции (цикл Модуль 2)
+                for item in self.cart_items:
+                    cursor.execute("INSERT INTO order_items (order_id, product_id, quantity) VALUES (%s, %s, %s)", 
+                                   (order_id, item['id'], item['count']))
+                
+                conn.commit()
+                QMessageBox.information(self, "Заказ", f"Заказ №{order_id} успешно выполнен!")
+                
+                self.cart_items = []
+                self.update_cart_ui()
+                self.search_bar.clear()
+                self.category_list.setCurrentIndex(0)
+                cursor.close()
+                conn.close()
+            except mysql.connector.Error as err:
+                QMessageBox.critical(self, "Ошибка", f"Ошибка сохранения: {err}")
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    window = CafeApp()
+    window.show()
+    sys.exit(app.exec())
+
+BD SQL 
+
+CREATE DATABASE IF NOT EXISTS cafe_db;
+USE cafe_db;
+
+-- Таблица товаров
+CREATE TABLE products (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    description TEXT,
+    price DECIMAL(10, 2) NOT NULL,
+    weight VARCHAR(50),
+    category VARCHAR(100),
+    active TINYINT(1) DEFAULT 1
+);
+
+-- Таблица заказов (для кнопки Оформить)
+CREATE TABLE orders (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    order_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    payment_method VARCHAR(50),
+    delivery_type VARCHAR(50)
+);
+
+-- Таблица состава заказов
+CREATE TABLE order_items (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    order_id INT,
+    product_id INT,
+    quantity INT,
+    FOREIGN KEY (order_id) REFERENCES orders(id),
+    FOREIGN KEY (product_id) REFERENCES products(id)
+);
+
+-- Добавим тестовые данные, чтобы они появились в приложении
+INSERT INTO products (name, description, price, weight, category, active) VALUES
+('Эспрессо', 'Крепкий черный кофе', 120.00, '30', 'Напитки', 1),
+('Капучино', 'Кофе с молочной пенкой', 180.00, '250', 'Напитки', 1),
+('Круассан', 'Сливочная выпечка', 150.00, '80', 'Десерты', 1),
+('Тирамису', 'Итальянский десерт', 280.00, '150', 'Десерты', 1),
+('Сэндвич', 'С ветчиной и сыром', 220.00, '200', 'Еда', 1);
